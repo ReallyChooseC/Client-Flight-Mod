@@ -9,7 +9,8 @@
     "ElytraPhysicsMixin",
     "NoFallMixin",
     "FlightVelocityMixin",
-    "FlightCorrectionMixin"
+    "FlightCorrectionMixin",
+    "FlightInteractionMixin"
   ],
   "server": [],
   "injectors": {

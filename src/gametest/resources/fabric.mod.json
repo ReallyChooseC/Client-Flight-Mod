@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "client-flight-gametest",
+  "version": "1.0.0",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["cn.choosec.clientflightmod.ProbeDelay"],
+    "fabric-client-gametest": ["cn.choosec.clientflightmod.FlightPlacementGameTest"]
+  },
+  "mixins": ["flight-gametest.mixins.json"]
+}

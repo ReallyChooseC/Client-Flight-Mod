@@ -30,6 +30,7 @@ public final class CollisionProbe {
     private static float expectedPitch;
     private static int expectedTick = -100;
     private static int sequence;
+    private static Runnable pendingInteraction;
     //#if MC>=260300
     //$$ private static int lastProbeTick = -100;
     //#endif
@@ -91,6 +92,7 @@ public final class CollisionProbe {
             return false;
         }
 
+        Runnable interaction = pendingInteraction;
         clear();
         //#if MC>=260300
         //$$ player.connection.send(new ServerboundAcceptTeleportationPacket(packet.id(),
@@ -102,6 +104,20 @@ public final class CollisionProbe {
         player.connection.send(new ServerboundMovePlayerPacket.PosRot(
                 player.getX(), player.getY(), player.getZ(), player.getYRot(), player.getXRot(), false, false));
         //#endif
+        // The server must process the teleport acknowledgement (and restored position)
+        // before any use-on-block packet. Defer the input, not predicted block packets.
+        if (interaction != null) interaction.run();
+        return true;
+    }
+
+    public static boolean isAwaitingCorrection() {
+        return expectedPosition != null;
+    }
+
+    public static boolean deferInteraction(Runnable interaction) {
+        if (!isAwaitingCorrection()) return false;
+        // Coalesce held-use repeats into one action while waiting for the round trip.
+        pendingInteraction = interaction;
         return true;
     }
 
@@ -112,6 +128,7 @@ public final class CollisionProbe {
     public static void clear() {
         expectedPosition = null;
         expectedTick = -100;
+        pendingInteraction = null;
     }
 
     private static float markerPitch(float pitch) {

@@ -152,3 +152,41 @@ publishing {
     repositories {
     }
 }
+
+// Opt-in real-client regression test; never included in the release JARs.
+if (mcVersion == 260300 && project.hasProperty('flightGameTest')) {
+    def testVariant = project.findProperty('flightGameTestVariant') ?: 'current'
+    if (!(testVariant ==~ /[a-z0-9-]+/)) throw new GradleException('Invalid flightGameTestVariant')
+    if (project.hasProperty('flightAblationSources')) {
+        tasks.named('compileJava', JavaCompile) {
+            setSource(rootProject.fileTree(project.property('flightAblationSources')) { include '**/*.java' })
+        }
+    }
+    fabricApi.configureTests {
+        enableGameTests = false
+        clearRunDirectory = false
+    }
+    // Keep the test mod outside the preprocessor's linked version source sets.
+    def compileFlightGameTest = tasks.register('compileFlightGameTest', JavaCompile) {
+        dependsOn tasks.named('classes')
+        source rootProject.fileTree('src/gametest/java') { include '**/*.java' }
+        classpath = sourceSets.main.compileClasspath + sourceSets.main.output
+        destinationDirectory = layout.buildDirectory.dir('classes/flightGameTest')
+    }
+    def flightGameTestJar = tasks.register('flightGameTestJar', Jar) {
+        dependsOn compileFlightGameTest
+        archiveFileName = 'client-flight-gametest.jar'
+        destinationDirectory = layout.buildDirectory.dir('gametest')
+        from compileFlightGameTest.flatMap { it.destinationDirectory }
+        from rootProject.file('src/gametest/resources')
+    }
+    loom.runs.clientGameTest {
+        runDir "build/run/flight-placement-test-${testVariant}"
+        vmArg '-XX:StackShadowPages=32'
+        property 'fabric.addMods', layout.buildDirectory.file('gametest/client-flight-gametest.jar').get().asFile.absolutePath
+        property 'flight.test.variant', testVariant
+        property 'flight.test.repeats', project.findProperty('flightGameTestRepeats') ?: '1'
+        property 'flight.test.negative', project.findProperty('flightGameTestNegative') ?: 'false'
+    }
+    tasks.named('runClientGameTest') { dependsOn flightGameTestJar }
+}
