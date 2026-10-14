@@ -61,6 +61,7 @@ processResources {
         expand([
                 "wrapper_description": project.wrapper_description,
                 "homepage": project.mod_homepage,
+                "curseforge": project.mod_curseforge,
                 "id": project.mod_id,
                 "license": project.mod_license,
                 "name": project.mod_name,

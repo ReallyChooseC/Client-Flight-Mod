@@ -10,7 +10,8 @@
   "contact": {
     "homepage": "${homepage}",
     "sources": "${sources}",
-    "issues": "${sources}/issues"
+    "issues": "${sources}/issues",
+    "curseforge": "${curseforge}"
   },
   "license": "${license}",
   "icon": "assets/${id}/icon.png",
