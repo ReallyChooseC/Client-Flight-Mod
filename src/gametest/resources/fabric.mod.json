@@ -5,7 +5,7 @@
   "environment": "client",
   "entrypoints": {
     "client": ["cn.choosec.clientflightmod.ProbeDelay"],
-    "fabric-client-gametest": ["cn.choosec.clientflightmod.FlightPlacementGameTest"]
+    "fabric-client-gametest": ["cn.choosec.clientflightmod.FlightPlacementGameTest", "cn.choosec.clientflightmod.ElytraStateGameTest"]
   },
   "mixins": ["flight-gametest.mixins.json"]
 }

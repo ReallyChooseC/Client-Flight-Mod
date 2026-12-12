@@ -1,8 +1,8 @@
 package cn.choosec.clientflightmod.mixin;
 
 import cn.choosec.clientflightmod.ReflectionCache;
-import net.minecraft.client.Minecraft;
 //#if MC<=12101
+//$$ import net.minecraft.client.Minecraft;
 //$$ import net.minecraft.client.Options;
 //#endif
 import net.minecraft.client.player.LocalPlayer;
@@ -15,31 +15,33 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import static cn.choosec.clientflightmod.ClientFlightMod.*;
 import static cn.choosec.clientflightmod.Elytra.*;
 
 @Mixin(LivingEntity.class)
 public class ElytraPhysicsMixin {
+    @Inject(method = "isFallFlying", at = @At("RETURN"), cancellable = true)
+    private void clientFlightMod$preferOrdinaryFlight(CallbackInfoReturnable<Boolean> cir) {
+        if ((Object) this instanceof LocalPlayer player
+                && player.getAbilities().mayfly && player.getAbilities().flying) {
+            // Preserve the server's glide flag so gliding can resume when local flight ends.
+            cir.setReturnValue(false);
+        }
+    }
+
     @Inject(method = "travel", at = @At("HEAD"), cancellable = true)
     private void onTravel(Vec3 movementInput, CallbackInfo ci) {
-        LivingEntity entity = (LivingEntity)(Object)this;
-        if (entity instanceof LocalPlayer player) {
-            if (player.isFallFlying() && player.getAbilities().mayfly)
-                if (elytraToggle){
-                    ci.cancel();
-                    handleElytraMovement(Minecraft.getInstance());
-                } else if (player.getAbilities().flying) {
-                    player.stopFallFlying();
-                }
+        if ((Object) this instanceof LocalPlayer player
+                && elytraToggle && player.getAbilities().mayfly && player.isFallFlying()) {
+            ci.cancel();
+            handleElytraMovement(player);
         }
     }
 
     @Unique
-    private static void handleElytraMovement(Minecraft client) {
-        LocalPlayer player = client.player;
-        if (player == null || !elytraToggle || !player.getAbilities().mayfly || !player.isFallFlying()) return;
-
+    private static void handleElytraMovement(LocalPlayer player) {
         boolean freeCameraActive = false;
         if (ReflectionCache.isInitialized()) {
             try {
@@ -61,7 +63,7 @@ public class ElytraPhysicsMixin {
             sideways = player.input.keyPresses.left() ? 1.0f : -1.0f;
         }
         //#else
-        //$$ Options options = client.options;
+        //$$ Options options = Minecraft.getInstance().options;
         //$$ boolean sprinting = checkPermanentSprint() || options.keySprint.isDown();
         //$$ float forward = player.input.forwardImpulse;
         //$$ float sideways = player.input.leftImpulse;

@@ -25,9 +25,13 @@ public class Flight {
         LocalPlayer player = client.player;
         boolean state = !player.getAbilities().mayfly;
         player.getAbilities().mayfly = state;
-        if (state) flightPlayer = new WeakReference<>(player);
-        else flightPlayer.clear();
-        if (!state) player.getAbilities().flying = false;
+        if (state) {
+            flightPlayer = new WeakReference<>(player);
+        } else {
+            flightPlayer.clear();
+            player.getAbilities().flying = false;
+            player.onUpdateAbilities();
+        }
         String statusKey = "clientflightmod." + (state ? "enabled" : "disabled");
         Component message = Component.translatable("clientflightmod.fly")
                 .append(Component.literal(": "))
