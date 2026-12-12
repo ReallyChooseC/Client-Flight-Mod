@@ -1,6 +1,7 @@
 package cn.choosec.clientflightmod;
 
 //#if MC>=12104
+import cn.choosec.clientflightmod.mixin.ConnectionChannelAccessor;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.Direction;
@@ -11,6 +12,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.world.entity.Relative;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -26,29 +28,25 @@ public final class CollisionProbe {
     private CollisionProbe() {}
 
     //#if MC>=12104
-    private static Vec3 expectedPosition;
-    private static float expectedPitch;
-    private static int expectedTick = -100;
+    private static PendingProbe pending;
     private static int sequence;
-    private static Runnable pendingInteraction;
     //#if MC>=260300
     //$$ private static int lastProbeTick = -100;
     //#endif
 
     public static void tick() {
         LocalPlayer player = Minecraft.getInstance().player;
+        if (pending != null && !pending.isFor(player)) clear(false);
+        if (pending != null) {
+            if (player.tickCount - pending.tick() > 40) clear(true);
+            return;
+        }
         if (!Flight.isClientFlying(player)) {
-            clear();
             //#if MC>=260300
             //$$ lastProbeTick = -100;
             //#endif
             return;
         }
-        if (expectedPosition != null) {
-            if (player.tickCount - expectedTick > 40) clear();
-            return;
-        }
-        if (player.tickCount - expectedTick < 2) return;
         //#if MC>=260300
         //$$ if (player.tickCount - lastProbeTick < 2) return;
         //#endif
@@ -56,19 +54,22 @@ public final class CollisionProbe {
         Vec3 target = findCollisionTarget(player);
         if (target == null) return;
 
-        expectedPosition = player.position();
-        expectedTick = player.tickCount;
-        expectedPitch = markerPitch(player.getXRot());
-
+        var channel = ((ConnectionChannelAccessor) player.connection.getConnection()).clientFlightMod$getChannel();
+        if (channel == null || !channel.isActive()) return;
+        float pitch = markerPitch(player.getXRot());
         //#if MC>=260300
         //$$ lastProbeTick = player.tickCount;
         //#endif
-        player.connection.send(new ServerboundMovePlayerPacket.PosRot(
-                player.getX(), player.getY(), player.getZ(), player.getYRot(), expectedPitch, false,
-                player.horizontalCollision));
+        var marker = new ServerboundMovePlayerPacket.PosRot(
+                player.getX(), player.getY(), player.getZ(), player.getYRot(), pitch, false,
+                player.horizontalCollision);
+        player.connection.send(marker);
         //#if MC>=260300
         //$$ player.connection.send(ServerboundClientTickEndPacket.INSTANCE);
         //#endif
+        // Install after the pitch marker, before the position that can trigger a correction.
+        pending = new PendingProbe(player, player.level(), player.position(), pitch, player.tickCount,
+                FlightPacketQueue.open(channel, marker));
         player.connection.send(new ServerboundMovePlayerPacket.Pos(
                 target.x, target.y, target.z, false, player.horizontalCollision));
         //#if MC>=260300
@@ -77,23 +78,17 @@ public final class CollisionProbe {
     }
 
     public static boolean matches(PositionMoveRotation change, Set<Relative> relatives, Entity entity) {
-        if (expectedPosition == null) return false;
         LocalPlayer player = Minecraft.getInstance().player;
-        if (player == null || entity != player || !relatives.isEmpty()) return false;
-        return change.deltaMovement().lengthSqr() == 0
-                && change.position().distanceToSqr(expectedPosition) < 1.0E-8
-                && Float.floatToIntBits(change.xRot()) == Float.floatToIntBits(expectedPitch);
+        return pending != null && pending.isFor(player) && entity == player && relatives.isEmpty()
+                && change.deltaMovement().lengthSqr() == 0
+                && change.position().distanceToSqr(pending.position()) < 1.0E-8
+                && Float.floatToIntBits(change.xRot()) == Float.floatToIntBits(pending.pitch());
     }
 
     public static boolean receive(ClientboundPlayerPositionPacket packet) {
         LocalPlayer player = Minecraft.getInstance().player;
-        if (player == null || !matches(packet.change(), packet.relatives(), player)) {
-            clear();
-            return false;
-        }
+        if (!matches(packet.change(), packet.relatives(), player)) return false;
 
-        Runnable interaction = pendingInteraction;
-        clear();
         //#if MC>=260300
         //$$ player.connection.send(new ServerboundAcceptTeleportationPacket(packet.id(),
         //$$         player.getX(), player.getY(), player.getZ(), player.getYRot(), player.getXRot()));
@@ -104,31 +99,25 @@ public final class CollisionProbe {
         player.connection.send(new ServerboundMovePlayerPacket.PosRot(
                 player.getX(), player.getY(), player.getZ(), player.getYRot(), player.getXRot(), false, false));
         //#endif
-        // The server must process the teleport acknowledgement (and restored position)
-        // before any use-on-block packet. Defer the input, not predicted block packets.
-        if (interaction != null) interaction.run();
-        return true;
-    }
-
-    public static boolean isAwaitingCorrection() {
-        return expectedPosition != null;
-    }
-
-    public static boolean deferInteraction(Runnable interaction) {
-        if (!isAwaitingCorrection()) return false;
-        // Coalesce held-use repeats into one action while waiting for the round trip.
-        pendingInteraction = interaction;
+        // The acknowledgement and restored position are queued on the connection first.
+        clear(true);
         return true;
     }
 
     public static void finish() {
-        clear();
+        if (pending != null) clear(pending.isFor(Minecraft.getInstance().player));
     }
 
-    public static void clear() {
-        expectedPosition = null;
-        expectedTick = -100;
-        pendingInteraction = null;
+    private static void clear(boolean replay) {
+        pending.queue().finish(replay);
+        pending = null;
+    }
+
+    private record PendingProbe(LocalPlayer player, Level level, Vec3 position, float pitch, int tick,
+                                FlightPacketQueue queue) {
+        boolean isFor(LocalPlayer current) {
+            return player == current && level == current.level();
+        }
     }
 
     private static float markerPitch(float pitch) {

@@ -2,6 +2,6 @@
   "required": true,
   "package": "cn.choosec.clientflightmod.gametest",
   "compatibilityLevel": "JAVA_25",
-  "client": ["PlacementObserverMixin", "BuildLimitObserverMixin", "ProbeObserverMixin", "ProbeDelayMixin"],
+  "client": ["PlacementObserverMixin", "BuildLimitObserverMixin", "ProbeDelayMixin"],
   "injectors": {"defaultRequire": 1}
 }

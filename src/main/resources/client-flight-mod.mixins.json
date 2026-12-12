@@ -10,7 +10,7 @@
     "NoFallMixin",
     "FlightVelocityMixin",
     "FlightCorrectionMixin",
-    "FlightInteractionMixin"
+    "ConnectionChannelAccessor"
   ],
   "server": [],
   "injectors": {

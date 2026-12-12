@@ -1,10 +1,19 @@
 package cn.choosec.clientflightmod;
 
+import cn.choosec.clientflightmod.mixin.ConnectionChannelAccessor;
 import com.google.gson.GsonBuilder;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
+import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,8 +25,7 @@ public class FlightPlacementGameTest implements FabricClientGameTest {
     public static volatile int interactions;
     public static volatile int pendingInteractions;
     public static volatile int buildLimitMessages;
-    public static volatile int deferredInteractions;
-    public static volatile int deferCalls;
+    public static volatile int maxInteractionsPerServerTick;
 
     private static void check(boolean value, String message) {
         if (!value) throw new AssertionError(message);
@@ -34,13 +42,17 @@ public class FlightPlacementGameTest implements FabricClientGameTest {
         }
     }
 
+    private static BlockHitResult hitNorthFace(BlockPos target) {
+        return new BlockHitResult(Vec3.atCenterOf(target).add(0, 0, -0.5), Direction.NORTH, target, false);
+    }
+
     @Override
     public void runTest(ClientGameTestContext context) {
         String variant = System.getProperty("flight.test.variant", "current");
         boolean negative = Boolean.getBoolean("flight.test.negative");
         var results = new ArrayList<Map<String, Object>>();
         for (int repeat = 1; repeat <= Integer.getInteger("flight.test.repeats", 1); repeat++) {
-            interactions = pendingInteractions = buildLimitMessages = deferredInteractions = deferCalls = 0;
+            interactions = pendingInteractions = buildLimitMessages = maxInteractionsPerServerTick = 0;
             context.runOnClient(client -> ProbeDelay.reset());
             System.out.println("FLIGHT_TEST RUN variant=" + variant + " repeat=" + repeat);
             var result = runScenario(context, negative);
@@ -100,8 +112,53 @@ public class FlightPlacementGameTest implements FabricClientGameTest {
             context.waitTicks(20);
             boolean singlePersisted = context.computeOnClient(client -> client.level.getBlockState(singlePlacement).is(Blocks.GOLD_BLOCK));
             if (!negative) check(singlePersisted, "single-click block does not roll back");
-            if (!negative) check(deferredInteractions > 0, "single-click test exercised deferred interaction");
             context.takeScreenshot("flight-single-click");
+
+            if (!negative) {
+                var directTarget = target.west();
+                var stairsTarget = target.east();
+                var diamondTarget = stairsTarget.east();
+                server.runCommand("item replace entity @a hotbar.1 with minecraft:birch_stairs 16");
+                server.runCommand("item replace entity @a hotbar.2 with minecraft:oak_stairs 16");
+                server.runCommand("item replace entity @a hotbar.3 with minecraft:diamond_block 16");
+                connection.waitForClientboundPackets();
+                int beforeBatch = interactions;
+                context.waitFor(client -> {
+                    if (!ProbeDelay.hasFreshCorrection()) return false;
+                    client.player.getInventory().setSelectedSlot(1);
+                    client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hitNorthFace(directTarget));
+                    var channel = ((ConnectionChannelAccessor) client.getConnection().getConnection()).clientFlightMod$getChannel();
+                    channel.writeAndFlush(new ServerboundMovePlayerPacket.Rot(90, 0, false, false));
+                    channel.writeAndFlush(new ServerboundSetCarriedItemPacket(2));
+                    channel.writeAndFlush(new ServerboundUseItemOnPacket(InteractionHand.MAIN_HAND, hitNorthFace(stairsTarget), 0));
+                    channel.writeAndFlush(new ServerboundMovePlayerPacket.Rot(0, 0, false, false));
+                    channel.writeAndFlush(new ServerboundSetCarriedItemPacket(3));
+                    channel.writeAndFlush(new ServerboundUseItemOnPacket(InteractionHand.MAIN_HAND, hitNorthFace(diamondTarget), 0));
+                    channel.writeAndFlush(new ServerboundSetCarriedItemPacket(1));
+                    // Turn before the acknowledgement. The first placement must keep its original look.
+                    client.player.setYRot(180);
+                    return true;
+                });
+                context.waitTicks(12);
+                connection.waitForServerboundPackets();
+                connection.waitForClientboundPackets();
+                check(interactions - beforeBatch == 3, "each placement in the batch was sent exactly once");
+                check(server.computeOnServer(s -> {
+                    var level = connection.getServerLevel();
+                    var first = level.getBlockState(directTarget.north());
+                    var stairs = level.getBlockState(stairsTarget.north());
+                    return first.is(Blocks.BIRCH_STAIRS) && first.getValue(StairBlock.FACING) == Direction.SOUTH
+                            && stairs.is(Blocks.OAK_STAIRS) && stairs.getValue(StairBlock.FACING) == Direction.WEST
+                            && level.getBlockState(diamondTarget.north()).is(Blocks.DIAMOND_BLOCK);
+                }), "direct game-mode and raw packet placement preserve slot and look order");
+                check(maxInteractionsPerServerTick >= 2,
+                        "the server processed multiple placements in one tick: " + maxInteractionsPerServerTick);
+                check(context.computeOnClient(client -> client.level.getBlockState(directTarget.north()).is(Blocks.BIRCH_STAIRS)
+                        && client.level.getBlockState(stairsTarget.north()).is(Blocks.OAK_STAIRS)
+                        && client.level.getBlockState(diamondTarget.north()).is(Blocks.DIAMOND_BLOCK)),
+                        "direct and raw placements agree on the client");
+                context.runOnClient(client -> client.player.getInventory().setSelectedSlot(0));
+            }
 
             // Hold right-click while strafing along a wall; vanilla handles all repeat clicks.
             input.lookAt(0, 0);
@@ -163,7 +220,6 @@ public class FlightPlacementGameTest implements FabricClientGameTest {
             if (negative) {
                 check(!singlePlaced && !singlePersisted, "negative control reproduces rejected single placement");
                 check(pendingInteractions > 0 && buildLimitMessages > 0, "negative control reproduces erroneous build-height message");
-                check(deferredInteractions == 0, "negative control has no deferred interaction");
             } else {
                 check(pendingInteractions == 0, "no interaction reached server during pending teleport");
                 check(buildLimitMessages == 0, "no build-height error emitted");
@@ -171,7 +227,7 @@ public class FlightPlacementGameTest implements FabricClientGameTest {
             context.takeScreenshot("flight-final");
             System.out.println("FLIGHT_TEST COMPLETE interactions=" + interactions + " pending=" + pendingInteractions
                     + " buildLimitMessages=" + buildLimitMessages + " heldBlocks=" + placed
-                    + " deferredInteractions=" + deferredInteractions + " deferCalls=" + deferCalls);
+                    + " maxInteractionsPerServerTick=" + maxInteractionsPerServerTick);
             var result = new LinkedHashMap<String, Object>();
             result.put("singlePlaced", singlePlaced);
             result.put("singlePersisted", singlePersisted);
@@ -180,8 +236,7 @@ public class FlightPlacementGameTest implements FabricClientGameTest {
             result.put("interactions", interactions);
             result.put("pendingInteractions", pendingInteractions);
             result.put("buildLimitMessages", buildLimitMessages);
-            result.put("deferredInteractions", deferredInteractions);
-            result.put("unnecessaryPreparations", deferCalls - deferredInteractions);
+            result.put("maxInteractionsPerServerTick", maxInteractionsPerServerTick);
             result.put("placementHeightDrift", placementDrift);
             result.put("idleHeightDrift", idleDrift);
             result.put("probes", probes);
